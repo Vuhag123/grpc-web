@@ -130,6 +130,7 @@ describe('grpc web client base test', () => {
       new MockRequest(),
       /* metadata= */ {},
       methodDescriptor,
+      /* options= */ null,
     );
     xhr.simulatePartialResponse(
       googCrypt.encodeByteArray(new Uint8Array(DEFAULT_RPC_RESPONSE)),

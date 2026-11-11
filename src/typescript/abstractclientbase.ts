@@ -38,7 +38,7 @@ export interface AbstractClientBase {
     requestMessage: REQUEST,
     metadata: {[key: string]: string},
     methodDescriptor: MethodDescriptor<REQUEST, RESPONSE>,
-    options?: PromiseCallOptions,
+    options?: PromiseCallOptions | null,
   ): PromiseLike<RESPONSE>;
 
   /**

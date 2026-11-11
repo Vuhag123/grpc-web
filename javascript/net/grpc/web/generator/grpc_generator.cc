@@ -719,7 +719,7 @@ void PrintTypescriptFile(Printer* printer, const FileDescriptor* file,
                          "request,\n"
                          "metadata || {},\n"
                          "this.methodDescriptor$method_name$,\n"
-                         "callbackOrOptions || undefined);\n");
+                         "callbackOrOptions);\n");
           printer->Outdent();
           printer->Print("}\n\n");
         }

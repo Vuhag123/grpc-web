@@ -107,7 +107,7 @@ export class GrpcWebClientBase implements AbstractClientBase {
     requestMessage: REQUEST,
     metadata: {[key: string]: string},
     methodDescriptor: MethodDescriptor<REQUEST, RESPONSE>,
-    options: PromiseCallOptions = {},
+    options: PromiseCallOptions | null = {},
   ): Promise<RESPONSE> {
     const hostname = getHostname(method, methodDescriptor);
     const signal = options?.signal;
