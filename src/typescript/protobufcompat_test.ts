@@ -65,6 +65,7 @@ describe('ProtobufCompat (TypeScript)', () => {
         expect(result).toEqual([999]);
       }
     }
+    expect(ensureBinaryReaderCompatibility(MockV4Reader)).toBeFalse();
   });
 
   it('should polyfill readPackable<Type>Into when only readPacked<Type> is present (v3 runtime)', () => {
@@ -104,6 +105,7 @@ describe('ProtobufCompat (TypeScript)', () => {
         expect(dst).toEqual([123]);
       }
     }
+    expect(ensureBinaryReaderCompatibility(MockV3Reader)).toBeFalse();
   });
 
   it('should fallback to scalar read when delimited is false in readPackableInto polyfill', () => {

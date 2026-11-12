@@ -150,7 +150,8 @@ string LowercaseFirstLetter(string_view s) {
     return "";
   }
   string result(s);
-  result[0] = ::tolower(result[0]);
+  result[0] =
+      static_cast<char>(::tolower(static_cast<unsigned char>(result[0])));
   return result;
 }
 
@@ -160,7 +161,8 @@ string Lowercase(string_view s) {
   }
   string result(s);
   for (size_t i = 0; i < result.size(); i++) {
-    result[i] = ::tolower(result[i]);
+    result[i] =
+        static_cast<char>(::tolower(static_cast<unsigned char>(result[i])));
   }
   return result;
 }
@@ -170,7 +172,8 @@ string UppercaseFirstLetter(string_view s) {
     return "";
   }
   string result(s);
-  result[0] = ::toupper(result[0]);
+  result[0] =
+      static_cast<char>(::toupper(static_cast<unsigned char>(result[0])));
   return result;
 }
 
@@ -180,7 +183,8 @@ string Uppercase(string_view s) {
   }
   string result(s);
   for (size_t i = 0; i < result.size(); i++) {
-    result[i] = ::toupper(result[i]);
+    result[i] =
+        static_cast<char>(::toupper(static_cast<unsigned char>(result[i])));
   }
   return result;
 }

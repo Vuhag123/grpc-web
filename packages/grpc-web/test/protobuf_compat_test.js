@@ -81,6 +81,7 @@ describe('Protobuf 3.x / 4.x Compatibility', function() {
         assert.deepStrictEqual(result, [42, 84]);
       }
     });
+    assert.strictEqual(grpcWeb.ensureBinaryReaderCompatibility(MockV4Reader), false);
   });
 
   it('should polyfill readPackable<Type>Into when only readPacked<Type> is present (protobuf 3.x runtime)', function() {
@@ -125,6 +126,7 @@ describe('Protobuf 3.x / 4.x Compatibility', function() {
         assert.deepStrictEqual(dst, [99]);
       }
     });
+    assert.strictEqual(grpcWeb.ensureBinaryReaderCompatibility(MockV3Reader), false);
   });
 
   it('should polyfill readPackable<Type>Into with scalar fallback when non-delimited', function() {

@@ -40,6 +40,27 @@ const PACKED_TYPES = [
   'Enum',
 ];
 
+let requireCacheScanned = false;
+
+/**
+ * Checks whether a reader prototype supports both generated-code APIs.
+ * @param {?Object} readerProto
+ * @return {boolean}
+ */
+function isBinaryReaderCompatible(readerProto) {
+  if (!readerProto || typeof readerProto !== 'object') {
+    return false;
+  }
+  for (let i = 0; i < PACKED_TYPES.length; i++) {
+    const type = PACKED_TYPES[i];
+    if (typeof readerProto['readPacked' + type] !== 'function' ||
+        typeof readerProto['readPackable' + type + 'Into'] !== 'function') {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Checks if the reader's current wire format is delimited.
  * @param {!Object} reader
@@ -62,6 +83,9 @@ function isDelimited(reader) {
  */
 function patchBinaryReaderPrototype(readerProto) {
   if (!readerProto || typeof readerProto !== 'object') {
+    return false;
+  }
+  if (isBinaryReaderCompatible(readerProto)) {
     return false;
   }
   let patched = false;
@@ -109,6 +133,10 @@ function patchBinaryReaderPrototype(readerProto) {
  * @return {boolean} Whether any prototype was patched
  */
 function ensureBinaryReaderCompatibility(opt_binaryReader) {
+  if (arguments.length > 0 &&
+      (opt_binaryReader === null || opt_binaryReader === undefined)) {
+    return false;
+  }
   if (opt_binaryReader) {
     const proto = opt_binaryReader.prototype || opt_binaryReader;
     return patchBinaryReaderPrototype(proto);
@@ -136,20 +164,37 @@ function ensureBinaryReaderCompatibility(opt_binaryReader) {
   const req = (typeof require === 'function' ? require : null) ||
       (globalScope['require'] && typeof globalScope['require'] === 'function' ?
           globalScope['require'] : null);
+  const globalReaderProto =
+      globalScope['jspb'] && globalScope['jspb']['BinaryReader'] &&
+      globalScope['jspb']['BinaryReader'].prototype;
+  let protobufReaderProto = null;
+  let protobuf = null;
   if (req) {
     try {
-      const protobuf = req('google-protobuf');
+      protobuf = req('google-protobuf');
       if (protobuf && protobuf['BinaryReader']) {
-        const proto = protobuf['BinaryReader'].prototype;
-        if (patchBinaryReaderPrototype(proto)) {
-          patched = true;
-        }
+        protobufReaderProto = protobuf['BinaryReader'].prototype;
       }
     } catch (e) {
       // Ignore resolution errors
     }
+  }
 
-    // Also check require.cache for any loaded google-protobuf instances
+  const directReaderProtos = [globalReaderProto, protobufReaderProto]
+      .filter(proto => proto);
+  if ((!req || requireCacheScanned) &&
+      directReaderProtos.every(isBinaryReaderCompatible)) {
+    return false;
+  }
+
+  for (let i = 0; i < directReaderProtos.length; i++) {
+    if (patchBinaryReaderPrototype(directReaderProtos[i])) {
+      patched = true;
+    }
+  }
+
+  // Check require.cache once to cover additional loaded google-protobuf copies.
+  if (req && !requireCacheScanned) {
     try {
       if (req.cache) {
         for (const modId in req.cache) {
@@ -166,6 +211,7 @@ function ensureBinaryReaderCompatibility(opt_binaryReader) {
     } catch (e) {
       // Ignore cache inspection errors
     }
+    requireCacheScanned = true;
   }
 
   return patched;
