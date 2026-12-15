@@ -97,6 +97,10 @@ export class GrpcWebStreamParser implements StreamParser {
     return this.state !== GrpcWebStreamParserState.INVALID;
   }
 
+  isInputComplete(): boolean {
+    return this.state === GrpcWebStreamParserState.INIT;
+  }
+
   getErrorMessage() {
     return this.errorMessage;
   }

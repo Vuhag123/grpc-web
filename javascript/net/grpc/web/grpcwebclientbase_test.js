@@ -32,9 +32,13 @@ const testSuite = goog.require('goog.testing.testSuite');
 const {StreamInterceptor} = goog.require('grpc.web.Interceptor');
 goog.require('goog.testing.jsunit');
 
-// This parses to [ { DATA: [4, 5, 6] }, { TRAILER: "a: b" } ]
+// This parses to [ { DATA: [4, 5, 6] }, { TRAILER: "a: b\ngrpc-status: 0" } ]
 const DEFAULT_RPC_RESPONSE =
-    new Uint8Array([0, 0, 0, 0, 3, 4, 5, 6, 128, 0, 0, 0, 4, 97, 58, 32, 98]);
+    new Uint8Array([
+      0, 0, 0, 0, 3, 4, 5, 6, 128, 0, 0, 0, 22,
+      97, 58, 32, 98, 13, 10,
+      103, 114, 112, 99, 45, 115, 116, 97, 116, 117, 115, 58, 32, 48, 13, 10,
+    ]);
 const DEFAULT_RPC_RESPONSE_DATA = [4, 5, 6];
 const DEFAULT_UNARY_HEADERS =
     ['Content-Type', 'Accept', 'X-User-Agent', 'X-Grpc-Web'];
@@ -247,6 +251,69 @@ testSuite({
     assertEquals(3, error.code);
   },
 
+  async testTrailerMissingGrpcStatusIsInternalError() {
+    const response = await runStreamResponse(
+        googCrypt.encodeByteArray(createTrailerFrame('grpc-message: boom\r\n')));
+    assertTrue(response.error instanceof RpcError);
+    assertEquals(StatusCode.INTERNAL, response.error.code);
+    assertEquals('trailer missing grpc-status', response.error.message);
+    assertFalse(response.ended);
+  },
+
+  async testNoDataAfterTerminalTrailerError() {
+    const trailerFrame = createTrailerFrame('grpc-message: boom\r\n');
+    const responseBody = new Uint8Array(trailerFrame.length + 6);
+    responseBody.set(trailerFrame);
+    responseBody.set([0, 0, 0, 0, 1, 4], trailerFrame.length);
+    const response = await runStreamResponse(
+        googCrypt.encodeByteArray(responseBody));
+    assertEquals(StatusCode.INTERNAL, response.error.code);
+    assertEquals(0, response.dataCount);
+  },
+
+  async testNonNumericGrpcStatusIsInternalError() {
+    const response = await runStreamResponse(
+        googCrypt.encodeByteArray(createTrailerFrame('grpc-status: abc\r\n')));
+    assertTrue(response.error instanceof RpcError);
+    assertEquals(StatusCode.INTERNAL, response.error.code);
+    assertEquals("invalid grpc-status value: 'abc'", response.error.message);
+    assertFalse(response.ended);
+  },
+
+  async testInvalidBase64IsReportedThroughErrorCallback() {
+    const response = await runStreamResponse('\x01\x02garbage\xff\xfe');
+    assertTrue(response.error instanceof RpcError);
+    assertEquals(StatusCode.INTERNAL, response.error.code);
+    assertTrue(response.error.message.indexOf('invalid base64 body:') == 0);
+    assertFalse(response.ended);
+  },
+
+  async testMalformedGrpcMessageDoesNotThrow() {
+    const response = await runStreamResponse(googCrypt.encodeByteArray(
+        createTrailerFrame('grpc-status: 13\r\ngrpc-message: 100%ZZ\r\n')));
+    assertTrue(response.error instanceof RpcError);
+    assertEquals(StatusCode.INTERNAL, response.error.code);
+    assertEquals('100%ZZ', response.error.message);
+    assertFalse(response.ended);
+  },
+
+  async testTruncatedFrameIsInternalError() {
+    const response = await runStreamResponse(
+        googCrypt.encodeByteArray(new Uint8Array([0, 0, 0, 0, 2, 38])));
+    assertTrue(response.error instanceof RpcError);
+    assertEquals(StatusCode.INTERNAL, response.error.code);
+    assertEquals('Incomplete response body', response.error.message);
+    assertFalse(response.ended);
+  },
+
+  async testMissingTrailerIsInternalError() {
+    const response = await runStreamResponse('');
+    assertTrue(response.error instanceof RpcError);
+    assertEquals(StatusCode.INTERNAL, response.error.code);
+    assertEquals('trailer missing grpc-status', response.error.message);
+    assertFalse(response.ended);
+  },
+
   async testRpcDeserializationError() {
     const xhr = new XhrIo();
     const client = new GrpcWebClientBase(/* options= */ {}, xhr);
@@ -323,6 +390,35 @@ testSuite({
   },
 
 });
+
+function createTrailerFrame(trailer) {
+  const trailerBytes = new TextEncoder().encode(trailer);
+  const frame = new Uint8Array(5 + trailerBytes.length);
+  frame[0] = 0x80;
+  frame[1] = (trailerBytes.length >>> 24) & 0xff;
+  frame[2] = (trailerBytes.length >>> 16) & 0xff;
+  frame[3] = (trailerBytes.length >>> 8) & 0xff;
+  frame[4] = trailerBytes.length & 0xff;
+  frame.set(trailerBytes, 5);
+  return frame;
+}
+
+function runStreamResponse(responseText) {
+  const xhr = new XhrIo();
+  const client = new GrpcWebClientBase(/* options= */ {}, xhr);
+  const result = {error: null, ended: false, dataCount: 0};
+  const methodDescriptor = createMethodDescriptor((bytes) => {
+    result.dataCount++;
+    return new MockReply();
+  });
+  const stream = client.serverStreaming(
+      'url', new MockRequest(), /* metadata= */ {}, methodDescriptor);
+  stream.on('error', (error) => result.error = error);
+  stream.on('end', () => result.ended = true);
+  xhr.simulatePartialResponse(responseText, DEFAULT_RESPONSE_HEADERS);
+  xhr.simulateReadyStateChange(ReadyState.COMPLETE);
+  return result;
+}
 
 /** Mocks a request proto object. */
 class MockRequest {

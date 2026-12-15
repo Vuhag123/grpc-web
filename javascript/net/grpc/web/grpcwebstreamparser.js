@@ -145,6 +145,14 @@ class GrpcWebStreamParser {
   }
 
   /**
+   * Whether the parser ended at a frame boundary.
+   * @return {boolean}
+   */
+  isInputComplete() {
+    return this.state_ == Parser.State_.INIT;
+  }
+
+  /**
    * Whether the last parse failure was caused by a message whose declared
    * length exceeded the configured maxMessageLength_.
    * @return {boolean}

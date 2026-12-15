@@ -125,9 +125,28 @@ class GrpcWebClientReadableStream {
 
     /**
      * @private
+     * @type {boolean}
+     */
+    this.terminalErrorEmitted_ = false;
+
+    /**
+     * @private
+     * @type {boolean}
+     */
+    this.receivedTrailer_ = false;
+
+    /**
+     * @private
      * @type {number} The stream parser position
      */
     this.pos_ = 0;
+
+    /**
+     * Whether the accumulated text response has a partial base64 quantum.
+     * @private
+     * @type {boolean}
+     */
+    this.textRemainder_ = false;
 
     /**
      * @private
@@ -138,6 +157,7 @@ class GrpcWebClientReadableStream {
 
     const self = this;
     events.listen(this.xhr_, EventType.READY_STATE_CHANGE, function(e) {
+      if (self.terminalErrorEmitted_) return;
       let contentType = self.xhr_.getStreamingResponseHeader('Content-Type');
       if (!contentType) return;
       contentType = contentType.toLowerCase();
@@ -147,10 +167,19 @@ class GrpcWebClientReadableStream {
         // Ensure responseText is not null
         const responseText = self.xhr_.getResponseText() || '';
         const newPos = responseText.length - responseText.length % 4;
+        self.textRemainder_ = newPos != responseText.length;
         const newData = responseText.substr(self.pos_, newPos - self.pos_);
         if (newData.length == 0) return;
         self.pos_ = newPos;
-        byteSource = googCrypt.decodeStringToUint8Array(newData);
+        try {
+          byteSource = googCrypt.decodeStringToUint8Array(newData);
+        } catch (err) {
+          self.handleError_(new RpcError(
+              StatusCode.INTERNAL,
+              'invalid base64 body: ' +
+                  (err && err.message ? err.message : err)));
+          return;
+        }
       } else if (googString.startsWith(contentType, 'application/grpc')) {
         byteSource = new Uint8Array(
             /** @type {!ArrayBuffer} */ (self.xhr_.getResponse()));
@@ -177,6 +206,7 @@ class GrpcWebClientReadableStream {
       if (messages) {
         const FrameType = GrpcWebStreamParser.FrameType;
         for (let i = 0; i < messages.length; i++) {
+          if (self.terminalErrorEmitted_) break;
           if (FrameType.DATA in messages[i]) {
             const data = messages[i][FrameType.DATA];
             if (data) {
@@ -197,28 +227,36 @@ class GrpcWebClientReadableStream {
             }
           }
           if (FrameType.TRAILER in messages[i]) {
-            if (messages[i][FrameType.TRAILER].length > 0) {
-              let trailerString = '';
-              for (let pos = 0; pos < messages[i][FrameType.TRAILER].length;
-                   pos++) {
-                trailerString +=
-                    String.fromCharCode(messages[i][FrameType.TRAILER][pos]);
-              }
-              const trailers = self.parseHttp1Headers_(trailerString);
-              let grpcStatusCode = StatusCode.OK;
-              let grpcStatusMessage = '';
-              if (GRPC_STATUS in trailers) {
-                grpcStatusCode =
-                    /** @type {!StatusCode} */ (Number(trailers[GRPC_STATUS]));
-                delete trailers[GRPC_STATUS];
-              }
-              if (GRPC_STATUS_MESSAGE in trailers) {
-                grpcStatusMessage = trailers[GRPC_STATUS_MESSAGE];
-                delete trailers[GRPC_STATUS_MESSAGE];
-              }
-              self.handleError_(
-                  new RpcError(grpcStatusCode, grpcStatusMessage, trailers));
+            self.receivedTrailer_ = true;
+            const trailerData = messages[i][FrameType.TRAILER];
+            if (!trailerData || trailerData.length == 0) {
+              self.handleError_(new RpcError(
+                  StatusCode.INTERNAL, 'trailer missing grpc-status'));
+              continue;
             }
+            let trailerString = '';
+            for (let pos = 0; pos < trailerData.length; pos++) {
+              trailerString += String.fromCharCode(trailerData[pos]);
+            }
+            const trailers = self.parseHttp1Headers_(trailerString);
+            if (!(GRPC_STATUS in trailers)) {
+              self.handleError_(new RpcError(
+                  StatusCode.INTERNAL, 'trailer missing grpc-status'));
+              continue;
+            }
+            const grpcStatusCode =
+                self.parseGrpcStatus_(trailers[GRPC_STATUS]);
+            if (grpcStatusCode === null) {
+              self.handleError_(new RpcError(
+                  StatusCode.INTERNAL,
+                  `invalid grpc-status value: '${trailers[GRPC_STATUS]}'`));
+              continue;
+            }
+            delete trailers[GRPC_STATUS];
+            const grpcStatusMessage = trailers[GRPC_STATUS_MESSAGE] || '';
+            delete trailers[GRPC_STATUS_MESSAGE];
+            self.handleError_(
+                new RpcError(grpcStatusCode, grpcStatusMessage, trailers));
           }
         }
       }
@@ -275,12 +313,35 @@ class GrpcWebClientReadableStream {
         return;
       }
 
+      if (self.terminalErrorEmitted_) return;
+      if (!self.parser_.isInputComplete()) {
+        self.handleError_(new RpcError(
+            StatusCode.INTERNAL, 'Incomplete response body'));
+        return;
+      }
+
+      const contentType = (responseHeaders['content-type'] || '').toLowerCase();
+      if (googString.startsWith(contentType, 'application/grpc-web-text')) {
+        if (self.textRemainder_) {
+          self.handleError_(new RpcError(
+              StatusCode.INTERNAL, 'Incomplete response body'));
+          return;
+        }
+      }
+
       let errorEmitted = false;
 
       // Check whethere there are grpc specific response headers
       if (GRPC_STATUS in responseHeaders) {
-        grpcStatusCode = /** @type {!StatusCode} */ (
-            Number(responseHeaders[GRPC_STATUS]));
+        const parsedGrpcStatus =
+            self.parseGrpcStatus_(responseHeaders[GRPC_STATUS]);
+        if (parsedGrpcStatus === null) {
+          self.handleError_(new RpcError(
+              StatusCode.INTERNAL,
+              `invalid grpc-status value: '${responseHeaders[GRPC_STATUS]}'`));
+          return;
+        }
+        grpcStatusCode = /** @type {!StatusCode} */ (parsedGrpcStatus);
         if (GRPC_STATUS_MESSAGE in responseHeaders) {
           grpcStatusMessage = responseHeaders[GRPC_STATUS_MESSAGE];
         }
@@ -289,6 +350,12 @@ class GrpcWebClientReadableStream {
               grpcStatusCode, grpcStatusMessage || '', responseHeaders));
           errorEmitted = true;
         }
+      }
+
+      if (!self.receivedTrailer_ && !(GRPC_STATUS in responseHeaders)) {
+        self.handleError_(new RpcError(
+            StatusCode.INTERNAL, 'trailer missing grpc-status'));
+        return;
       }
 
       if (!errorEmitted) {
@@ -379,10 +446,41 @@ class GrpcWebClientReadableStream {
     const headers = {};
     for (let i = 0; i < chunks.length; i++) {
       const pos = chunks[i].indexOf(':');
-      headers[chunks[i].substring(0, pos).trim()] =
+      const key = chunks[i].substring(0, pos).trim().toLowerCase();
+      headers[key] =
           chunks[i].substring(pos + 1).trim();
     }
     return headers;
+  }
+
+  /**
+   * @private
+   * @param {string} rawStatus
+   * @return {?number}
+   */
+  parseGrpcStatus_(rawStatus) {
+    if (!/^\d+$/.test(rawStatus)) return null;
+    const status = Number(rawStatus);
+    return Number.isSafeInteger(status) ? status : null;
+  }
+
+  /**
+   * @private
+   * @param {string} message
+   * @return {string}
+   */
+  decodeGrpcMessage_(message) {
+    try {
+      return decodeURIComponent(message);
+    } catch (_) {
+      return message.replace(/(?:%[0-9A-Fa-f]{2})+/g, (encoded) => {
+        try {
+          return decodeURIComponent(encoded);
+        } catch (_) {
+          return encoded;
+        }
+      });
+    }
   }
 
   /**
@@ -393,12 +491,14 @@ class GrpcWebClientReadableStream {
    */
   handleError_(error) {
     if (error.code != StatusCode.OK) {
+      this.terminalErrorEmitted_ = true;
       this.sendErrorCallbacks_(new RpcError(
-          error.code, decodeURIComponent(error.message || ''), error.metadata));
+          error.code, this.decodeGrpcMessage_(error.message || ''),
+          error.metadata));
     }
     this.sendStatusCallbacks_(/** @type {!Status} */ ({
       code: error.code,
-      details: decodeURIComponent(error.message || ''),
+      details: this.decodeGrpcMessage_(error.message || ''),
       metadata: error.metadata
     }));
   }
